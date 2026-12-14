@@ -123,13 +123,13 @@ describe('MojoReels terminal', () => {
     expect(container.querySelectorAll('pre')).toHaveLength(2);
   });
 
-  it('preserves the creation output when SDK configuration is missing', async () => {
+  it('preserves the creation output when the API refuses a later request', async () => {
     const data = response('{"message":"created-session"}');
-    data.login = { state: 'configuration_required', userId: 'new-user', steps: [], error: 'Configure os dados reais do SDK no Railway.' };
+    data.login = { state: 'failed', userId: 'new-user', steps: [], error: 'A API recusou a consulta autenticada.' };
     mockResponse(data);
     render(<App />);
     await execute();
-    expect(await screen.findByText('[login] Aguardando configuração.')).toBeTruthy();
+    expect(await screen.findByText('[login] Interrompido.')).toBeTruthy();
     expect(screen.getByText('"created-session"')).toBeTruthy();
     expect(screen.queryByText('[login] Concluído.')).toBeNull();
   });

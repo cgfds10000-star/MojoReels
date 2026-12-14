@@ -2,11 +2,11 @@
 
 import hashlib
 import json
-import os
 import re
 import time
 
 import requests
+from backend.config import APP
 
 URL = "https://api.mojoreels.com/api/v2/userapp/user/anonymouslogin"
 INVALID_IDS = {"0123456789abcdef", "0000000000000000", "9774d56d682e549c"}
@@ -32,26 +32,26 @@ def build_request(android_id):
     android_id = normalize_android_id(android_id)
     cid = make_cid(android_id)
     timestamp_ms = str(time.time_ns() // 1_000_000)
-    suffix = os.getenv("MOJO_APPSFLYER_SUFFIX", "8876254528026594189")
+    suffix = APP["appsflyer_suffix"]
     headers = {
-        "user-agent": "Dart/3.13 (dart:io)",
+        "user-agent": APP["native_user_agent"],
         "x-ccid": cid,
-        "x-brand": os.getenv("MOJO_BRAND", "Nubia"),
+        "x-brand": APP["brand"],
         "accept-encoding": "gzip",
-        "x-model": os.getenv("MOJO_MODEL", "NX809J"),
+        "x-model": APP["model"],
         "x-tags": "2",
-        "x-appidentifier": "com.reels.mojo.android",
+        "x-appidentifier": APP["identifier"],
         "content-type": "application/json",
-        "x-token": os.getenv("MOJO_TOKEN", ""),
+        "x-token": "",
         "x-cid": cid,
-        "x-appname": "MojoReels",
-        "x-syslanguagecode": "pt",
-        "x-appversion": os.getenv("MOJO_APP_VERSION", "1.0.4"),
-        "x-languagecode": "pt",
-        "x-client-utc-offset-minutes": os.getenv("MOJO_UTC_OFFSET_MINUTES", "480"),
-        "x-client-timezone": os.getenv("MOJO_TIMEZONE", "Asia/Shanghai"),
-        # The captured advertising ID is intentionally supplied through Railway.
-        "x-gaid": os.getenv("MOJO_GAID", ""),
+        "x-appname": APP["name"],
+        "x-syslanguagecode": APP["language"],
+        "x-appversion": APP["version"],
+        "x-languagecode": APP["language"],
+        "x-client-utc-offset-minutes": APP["utc_offset_minutes"],
+        "x-client-timezone": APP["timezone"],
+        # Android ID does not reveal an advertising ID; do not invent one.
+        "x-gaid": "",
         "x-deviceid": android_id,
         "x-os": "Android",
         "x-client-time-ms": timestamp_ms,

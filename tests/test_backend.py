@@ -47,10 +47,10 @@ class FlowTests(unittest.TestCase):
             "user-agent": "Dart/3.13 (dart:io)", "x-ccid": cid,
             "x-brand": "Nubia", "accept-encoding": "gzip", "x-model": "NX809J",
             "x-tags": "2", "x-appidentifier": "com.reels.mojo.android",
-            "content-type": "application/json", "x-token": "private-token", "x-cid": cid,
+            "content-type": "application/json", "x-token": "", "x-cid": cid,
             "x-appname": "MojoReels", "x-syslanguagecode": "pt", "x-appversion": "1.0.4",
             "x-languagecode": "pt", "x-client-utc-offset-minutes": "480",
-            "x-client-timezone": "Asia/Shanghai", "x-gaid": "private-gaid",
+            "x-client-timezone": "Asia/Shanghai", "x-gaid": "",
             "x-deviceid": ANDROID_ID, "x-os": "Android", "x-client-time-ms": "1700000000123",
             "x-appsflyerid": "1700000000123-8876254528026594189",
         })
@@ -128,12 +128,13 @@ class AppTests(unittest.TestCase):
 
     @patch.dict(os.environ, {"MOJO_TOKEN": "never-expose-this", "MOJO_GAID": "private-gaid"})
     @patch("backend.mojo.requests.post")
-    def test_configured_credentials_are_not_added_to_response(self, post):
+    def test_legacy_static_credentials_are_not_used_by_anonymous_login(self, post):
         post.return_value = upstream()
         result = self.client.post('/api/anonymous-login', json={"androidId": ANDROID_ID})
         self.assertNotIn("never-expose-this", result.text)
         self.assertNotIn("private-gaid", result.text)
-        self.assertEqual(post.call_args.kwargs['headers']['x-token'], 'never-expose-this')
+        self.assertEqual(post.call_args.kwargs['headers']['x-token'], '')
+        self.assertEqual(post.call_args.kwargs['headers']['x-gaid'], '')
 
     @patch.dict(os.environ, {"SITE_USERNAME": "admin", "SITE_PASSWORD": "private-password"})
     def test_optional_site_credentials(self):

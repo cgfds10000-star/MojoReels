@@ -1,13 +1,13 @@
-import gzip
 import json
 import os
 import unittest
 from unittest.mock import patch
 
-from backend.login_protocol import ROTAS, FlowError
 from backend.app import create_app
-from backend.post_login import LoginHttpClient, continue_login, extract_session
-from login_fixtures import USER_ID, captured_creation, config, creation, jwt, reply
+from backend.config import APP
+from backend.login_protocol import ROTAS, FlowError
+from backend.post_login import LoginHttpClient, build_login_config, continue_login, extract_session
+from login_fixtures import ANDROID_ID, USER_ID, captured_creation, creation, jwt, reply
 
 
 class FakeConnection:
@@ -44,15 +44,6 @@ class FakeConnection:
         pass
 
 
-EXPECTED = [
-    "configuracao_telas", "configuracao_global", "membro", "configuracao_web", "firebase_instancia",
-    "relatorio_instalacao", "regras_risco", "experimentos_inicio", "entrar_earn", "membro",
-    "vincular_firebase", "catalogo_reels", "catalogo_reels_sem_tags", "experimentos", "info_appsflyer",
-    "configuracao_anuncios", "referenciador", "confirmar_experimento", "informar_risco", "indicador",
-    "painel", "recompensas_app", "saldo",
-]
-
-
 class PostLoginTests(unittest.TestCase):
     def setUp(self):
         self.env = patch.dict(os.environ, {}, clear=True)
@@ -60,19 +51,24 @@ class PostLoginTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.calls = []
 
-    def run_flow(self, configuration=None, plan=None, user_id=USER_ID, creation_response=None):
-        os.environ["MOJO_LOGIN_CONFIG_JSON"] = json.dumps(config() if configuration is None else configuration)
-        calls = self.calls
-        plan = plan or {}
+    def run_flow(self, plan=None, user_id=USER_ID, creation_response=None):
+        calls, plan = self.calls, plan or {}
 
         def connect(client, host, timeout):
-            self.assertIn(host, {"api.mojoreels.com", "h5.mojoreels.com", "attr.mojoreels.com", "free-book.mojoreels.com"})
+            self.assertIn(host, {"api.mojoreels.com", "h5.mojoreels.com"})
             self.assertGreater(timeout, 0)
             self.assertLessEqual(timeout, 30)
             return FakeConnection(client.steps[-1]["name"], calls, plan, user_id)
 
         with patch.object(LoginHttpClient, "_connect", connect):
-            return continue_login(creation(user_id) if creation_response is None else creation_response)
+            return continue_login(captured_creation(user_id) if creation_response is None else creation_response)
+
+    def test_login_finishes_without_any_environment_or_sdk_configuration(self):
+        result = self.run_flow()
+        self.assertEqual(result["state"], "completed", result["error"])
+        self.assertEqual([call["key"] for call in self.calls], ["membro", "saldo"])
+        self.assertEqual(result["summary"]["wallet"]["cashBalance"], 12.5)
+        self.assertTrue(all(step["state"] == "completed" for step in result["steps"]))
 
     def test_observed_acess_token_authenticates_without_email(self):
         for email_present in (True, False):
@@ -85,22 +81,58 @@ class PostLoginTests(unittest.TestCase):
                 self.assertEqual(session["user_id"], USER_ID)
                 self.assertEqual(session["cid"], "f" * 32)
 
-    def test_observed_response_completes_login_with_the_returned_cid(self):
+    def test_every_authenticated_request_uses_current_credentials(self):
         value = captured_creation()
         sent_cid = value["request"]["cid"]
-        server_cid = value["response"]["data"]["data"]["cid"]
-        result = self.run_flow(config(cid=server_cid), creation_response=value)
-        self.assertEqual(result["state"], "completed", result["error"])
-        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
+        self.assertEqual(self.run_flow(creation_response=value)["state"], "completed")
         for call in self.calls:
             headers = {key.lower(): value for key, value in call["headers"]}
-            for name in ("x-cid", "x-ccid"):
-                if name in headers:
-                    self.assertEqual(headers[name], server_cid)
-            if "x-token" in headers:
-                self.assertEqual(headers["x-token"], "Bearer " + jwt())
+            self.assertEqual(headers["x-cid"], "f" * 32)
+            self.assertEqual(headers["x-ccid"], "f" * 32)
+            self.assertEqual(headers["x-deviceid"], ANDROID_ID)
+            self.assertEqual(headers["x-token"], "Bearer " + jwt())
+            self.assertEqual(headers["x-userid"], USER_ID)
+            self.assertEqual(headers["x-d"], USER_ID)
+            if "cookie" in headers:
+                self.assertEqual(headers["cookie"], "uid=" + USER_ID + "; accessToken=" + jwt())
         self.assertEqual(value["request"]["cid"], sent_cid)
-        self.assertNotEqual(sent_cid, server_cid)
+        self.assertNotEqual(sent_cid, "f" * 32)
+
+    @patch.dict(os.environ, {"MOJO_TOKEN": "stale-token", "MOJO_GAID": "stale-gaid", "MOJO_LOGIN_CONFIG_JSON": "not valid JSON"})
+    def test_legacy_environment_values_do_not_change_the_current_login(self):
+        result = self.run_flow()
+        self.assertEqual(result["state"], "completed", result["error"])
+        for call in self.calls:
+            text = json.dumps(call)
+            self.assertNotIn("stale-token", text)
+            self.assertNotIn("stale-gaid", text)
+        self.assertNotIn("stale-token", json.dumps(result))
+
+    def test_native_and_webview_profiles_do_not_send_body_headers_on_native_get(self):
+        self.run_flow()
+        member, wallet = self.calls
+        native = {key.lower(): value for key, value in member["headers"]}
+        self.assertEqual(native["user-agent"], APP["native_user_agent"])
+        self.assertNotIn("content-type", native)
+        self.assertNotIn("content-length", native)
+        self.assertEqual(native["x-gaid"], "")
+        self.assertEqual(native["x-appsflyerid"], "1700000000000-123")
+        self.assertEqual(member["method"], "GET")
+        self.assertEqual(wallet["method"], "GET")
+        self.assertEqual({key.lower(): value for key, value in wallet["headers"]}["host"], "h5.mojoreels.com")
+
+    def test_only_member_and_wallet_routes_are_available(self):
+        self.assertEqual(set(ROTAS), {"membro", "saldo"})
+        value = captured_creation()
+        client = LoginHttpClient(build_login_config(value, extract_session(value)), [])
+        with patch.object(client, "_connect") as connect, self.assertRaises(FlowError):
+            client.request("relatorio_instalacao")
+        connect.assert_not_called()
+
+    def test_legacy_access_token_shape_still_works(self):
+        value = creation()
+        result = self.run_flow(creation_response=value)
+        self.assertEqual(result["state"], "completed", result["error"])
 
     def test_refresh_token_is_never_used_as_an_access_token(self):
         value = captured_creation()
@@ -122,91 +154,32 @@ class PostLoginTests(unittest.TestCase):
                 with self.assertRaises(FlowError):
                     extract_session(value)
 
-    def test_exact_login_order_and_no_claim_or_withdrawal(self):
-        result = self.run_flow()
-        self.assertEqual(result["state"], "completed", result.get("error"))
-        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
-        self.assertEqual(result["summary"]["wallet"]["cashBalance"], 12.5)
-        self.assertTrue(all(step["state"] == "completed" for step in result["steps"]))
-        self.assertFalse(any("claim" in route["url"].lower() or "withdraw/submit" in route["url"].lower() for route in ROTAS.values()))
-
-    def test_current_account_replaces_all_old_tokens_users_and_cookies(self):
-        result = self.run_flow()
-        self.assertEqual(result["userId"], USER_ID)
-        for call in self.calls:
-            headers = {name.lower(): value for name, value in call["headers"]}
-            self.assertNotIn("stale-token", json.dumps(headers))
-            self.assertNotIn("stale-user", json.dumps(headers))
-            if "x-token" in headers:
-                self.assertEqual(headers["x-token"], "Bearer " + jwt())
-            if "x-userid" in headers:
-                self.assertEqual(headers["x-userid"], USER_ID)
-            if "cookie" in headers:
-                self.assertIn("uid=" + USER_ID, headers["cookie"])
-                self.assertIn("accessToken=" + jwt(), headers["cookie"])
-        exported = json.dumps(result)
-        for private in ["test-server-secret", "test-fcm-token", "test-firebase-instance", "test-gaid"]:
-            self.assertNotIn(private, exported)
-
-    def test_headers_and_sync_body_follow_original_profile(self):
-        self.run_flow()
-        for call in self.calls:
-            names = [name.lower() for name, _ in call["headers"]]
-            if call["method"] == "GET" and call["key"] != "saldo":
-                self.assertNotIn("content-type", names)
-                self.assertNotIn("content-length", names)
-        sync = next(call for call in self.calls if call["key"] == "entrar_earn")
-        body = json.loads(sync["body"])
-        self.assertEqual(body, config()["inicializacao"]["perfil"])
-        self.assertNotIn("integrityToken", body)
-        self.assertNotIn(b' ', sync["body"])
-        app_calls = [call for call in self.calls if call["key"] not in {"saldo", "relatorio_instalacao"}]
-        self.assertEqual({dict((k.lower(), v) for k, v in call["headers"]).get("x-appsflyerid") for call in app_calls if call["key"] not in {"configuracao_telas", "configuracao_global", "configuracao_web", "firebase_instancia"}}, {"1700000000000-123"})
-
-    def test_configuration_missing_does_not_reuse_uploaded_session(self):
-        with patch.object(LoginHttpClient, "_connect") as connect:
-            result = continue_login(creation())
-        self.assertEqual(result["state"], "configuration_required")
-        self.assertEqual(result["steps"], [])
-        self.assertIn("MOJO_LOGIN_CONFIG_JSON", result["error"])
-        connect.assert_not_called()
-
-    def test_incomplete_or_other_device_sdk_blocks_all_followups(self):
-        for change in ["missing", "other-device"]:
-            with self.subTest(change=change):
-                configuration = config()
-                if change == "missing":
-                    del configuration["inicializacao"]
-                else:
-                    configuration["inicializacao"]["identidade"]["android_id"] = "ffffffffffffffff"
-                result = self.run_flow(configuration)
-                self.assertEqual(result["state"], "configuration_required")
-                self.assertEqual(result["steps"], [])
-        self.assertEqual(self.calls, [])
-
-    def test_member_identity_mismatch_stops_immediately(self):
+    def test_member_identity_mismatch_stops_before_wallet(self):
         result = self.run_flow(plan={"membro": (200, {"code": 200, "data": {"userId": "another-user"}})})
         self.assertEqual(result["state"], "failed")
-        self.assertEqual([call["key"] for call in self.calls], EXPECTED[:3])
+        self.assertEqual([call["key"] for call in self.calls], ["membro"])
         self.assertEqual(result["steps"][-1]["state"], "failed")
 
-    def test_business_error_stops_and_keeps_the_upstream_response(self):
+    def test_business_error_stops_and_preserves_the_response(self):
         envelope = {"code": 500, "message": "not allowed", "data": None}
-        result = self.run_flow(plan={"entrar_earn": (200, envelope)})
+        result = self.run_flow(plan={"membro": (200, envelope)})
         self.assertEqual(result["state"], "failed")
-        self.assertEqual([call["key"] for call in self.calls], EXPECTED[:9])
+        self.assertEqual([call["key"] for call in self.calls], ["membro"])
         self.assertEqual(result["steps"][-1]["response"]["data"], envelope)
 
-    def test_risk_restriction_stops_before_balance(self):
-        result = self.run_flow(plan={"informar_risco": (200, {"code": 200, "data": {"hit": True, "envFlag": False}})})
+    def test_wallet_refusal_keeps_both_received_responses(self):
+        envelope = {"code": 403, "message": "denied", "data": None}
+        result = self.run_flow(plan={"saldo": (403, envelope)})
         self.assertEqual(result["state"], "failed")
-        self.assertNotIn("saldo", [call["key"] for call in self.calls])
+        self.assertEqual([call["key"] for call in self.calls], ["membro", "saldo"])
+        self.assertEqual(result["steps"][-1]["upstream"]["status"], 403)
+        self.assertEqual(result["steps"][-1]["response"]["data"], envelope)
 
-    def test_transport_error_is_not_retried_and_does_not_expose_config(self):
-        result = self.run_flow(plan={"membro": OSError("test-server-secret")})
+    def test_transport_error_is_not_retried(self):
+        result = self.run_flow(plan={"membro": OSError("private-connection-details")})
         self.assertEqual(result["state"], "failed")
-        self.assertEqual([call["key"] for call in self.calls], EXPECTED[:3])
-        self.assertNotIn("test-server-secret", result["error"])
+        self.assertEqual([call["key"] for call in self.calls], ["membro"])
+        self.assertNotIn("private-connection-details", result["error"])
         self.assertIsNone(result["steps"][-1]["upstream"]["status"])
 
     def test_html_errors_remain_visible(self):
@@ -216,34 +189,20 @@ class PostLoginTests(unittest.TestCase):
         self.assertEqual(step["upstream"]["status"], 403)
         self.assertEqual(step["response"]["raw"], "<html>Denied</html>")
 
-    def test_expired_referrer_continues_exactly_as_script(self):
-        result = self.run_flow(plan={"referenciador": (400, {"code": 400, "msg": "request expired", "data": None})})
-        self.assertEqual(result["state"], "completed", result["error"])
-        self.assertEqual(next(step for step in result["steps"] if step["name"] == "referenciador")["state"], "warning")
-        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
-
-    def test_optional_firebase_and_assignment_are_not_fabricated(self):
-        configuration = config()
-        configuration["inicializacao"]["fcm_token"] = ""
-        configuration["inicializacao"]["firebase_app_instance"]["app_instance_id"] = ""
-        result = self.run_flow(configuration, plan={"experimentos": (200, {"code": 200, "data": {"list": []}})})
-        self.assertEqual(result["state"], "completed", result["error"])
-        self.assertFalse({"vincular_firebase", "firebase_instancia", "confirmar_experimento"} & {call["key"] for call in self.calls})
-
     def test_conflicting_creation_identity_never_reaches_authenticated_api(self):
-        value = creation()
+        value = captured_creation()
         value["response"]["data"]["data"]["userId"] = "wrong-user"
         with patch.object(LoginHttpClient, "_connect") as connect:
             result = continue_login(value)
         self.assertEqual(result["state"], "failed")
         connect.assert_not_called()
 
-    def test_invalid_wallet_amount_is_not_reported_as_completed(self):
+    def test_invalid_balance_is_not_fabricated_or_reported_as_completed(self):
         result = self.run_flow(plan={"saldo": (200, {"code": 200, "data": {"cashBalance": "NaN"}})})
         self.assertEqual(result["state"], "failed")
         self.assertEqual(result["steps"][-1]["state"], "failed")
 
-    def test_current_sessions_do_not_share_tokens_between_executions(self):
+    def test_separate_runs_do_not_share_tokens(self):
         first = self.run_flow(user_id="first-current-user")
         first_end = len(self.calls)
         second = self.run_flow(user_id="second-current-user")
@@ -254,16 +213,21 @@ class PostLoginTests(unittest.TestCase):
         for call in self.calls[first_end:]:
             self.assertNotIn(jwt("first-current-user"), str(call))
 
-    def test_http_endpoint_preserves_creation_when_followups_need_configuration(self):
+    def test_http_endpoint_finishes_with_only_android_id_and_empty_environment(self):
         original = captured_creation()
-        with patch("backend.app.anonymous_login", return_value=original), patch.object(LoginHttpClient, "_connect") as connect:
-            result = create_app().test_client().post('/api/anonymous-login', json={"androidId": original["request"]["androidId"]})
+        calls = self.calls
+
+        def connect(client, host, timeout):
+            return FakeConnection(client.steps[-1]["name"], calls, {}, USER_ID)
+
+        with patch("backend.app.anonymous_login", return_value=original), patch.object(LoginHttpClient, "_connect", connect):
+            result = create_app().test_client().post('/api/anonymous-login', json={"androidId": ANDROID_ID})
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json["response"]["raw"], original["response"]["raw"])
-        self.assertEqual(result.json["login"]["state"], "configuration_required")
+        self.assertEqual(result.json["login"]["state"], "completed")
         self.assertEqual(result.json["login"]["userId"], USER_ID)
-        connect.assert_not_called()
+        self.assertEqual([call["key"] for call in calls], ["membro", "saldo"])
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     unittest.main()

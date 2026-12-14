@@ -1,49 +1,21 @@
-"""Continue the supplied login command using the account just returned by anonymouslogin."""
+"""Validate the current anonymous session and read its wallet automatically."""
 
 import base64
-import copy
 import http.client
 import json
-import os
 import re
 import ssl
 import time
 from urllib.parse import urlencode, urlsplit
+from backend.config import APP, H5_HEADERS, LOGIN_BUDGET_SECONDS, REQUEST_TIMEOUT_SECONDS
 
 from backend.login_protocol import (
-    API_HOSTS, HEADER_PROFILES, ROTAS, ApiError, FlowError, LoginFlow,
+    API_HOSTS, ROTAS, ApiError, FlowError,
     MojoReelsApi, build_headers, compact, decode_response,
-    money, validate_session, validate_startup_context,
+    money, validate_session,
 )
 
-LABELS = {
-    "configuracao_telas": "Configuração das telas",
-    "configuracao_global": "Configuração global",
-    "membro": "Validar usuário autenticado",
-    "configuracao_web": "Configuração web",
-    "firebase_instancia": "Instância Firebase",
-    "relatorio_instalacao": "Inicialização da instalação",
-    "regras_risco": "Regras da instalação",
-    "experimentos_inicio": "Configuração inicial do login",
-    "entrar_earn": "Sincronizar perfil",
-    "vincular_firebase": "Vincular Firebase",
-    "catalogo_reels": "Catálogo inicial",
-    "catalogo_reels_sem_tags": "Catálogo do aplicativo",
-    "experimentos": "Configuração da sessão",
-    "info_appsflyer": "Informações da instalação",
-    "configuracao_anuncios": "Configuração do aplicativo",
-    "referenciador": "Referenciador da instalação",
-    "confirmar_experimento": "Confirmar configuração recebida",
-    "informar_risco": "Validar ambiente informado",
-    "indicador": "Indicadores da sessão",
-    "painel": "Painel da conta",
-    "recompensas_app": "Estado da conta",
-    "saldo": "Consultar saldo",
-}
-
-
-class LoginConfigurationError(FlowError):
-    pass
+LABELS = {"membro": "Validar usuário autenticado", "saldo": "Consultar saldo"}
 
 
 def extract_session(creation):
@@ -110,74 +82,25 @@ def extract_session(creation):
     return session
 
 
-def load_login_config(creation, session):
-    raw = os.getenv("MOJO_LOGIN_CONFIG_JSON", "").strip()
-    if not raw:
-        raise LoginConfigurationError(
-            "Configure MOJO_LOGIN_CONFIG_JSON no Railway com headers, assinatura_secret e "
-            "inicializacao da mesma instalação. O JSON de sessão enviado não contém os dados de SDK."
-        )
-    try:
-        source = json.loads(raw)
-    except ValueError:
-        raise LoginConfigurationError("MOJO_LOGIN_CONFIG_JSON precisa conter um objeto JSON válido.") from None
-    if not isinstance(source, dict):
-        raise LoginConfigurationError("MOJO_LOGIN_CONFIG_JSON precisa conter um objeto JSON.")
-    startup = source.get("inicializacao")
-    if not isinstance(startup, dict):
-        raise LoginConfigurationError("Adicione inicializacao com os dados reais dos SDKs em MOJO_LOGIN_CONFIG_JSON.")
-    secret = source.get("assinatura_secret")
-    if not isinstance(secret, str) or not secret.strip():
-        raise LoginConfigurationError("Preencha assinatura_secret em MOJO_LOGIN_CONFIG_JSON.")
-    base_headers = source.get("headers")
-    if not isinstance(base_headers, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in base_headers.items()):
-        raise LoginConfigurationError("Preencha headers com nomes e valores de texto em MOJO_LOGIN_CONFIG_JSON.")
-    headers = {key.lower(): value for key, value in base_headers.items()}
-    if any("\r" in value or "\n" in value for value in headers.values()):
-        raise LoginConfigurationError("Os cabeçalhos configurados não podem conter quebras de linha.")
-    headers.update({
-        "x-cid": session["cid"],
-        "x-ccid": session["cid"],
+def build_login_config(creation, session):
+    """Build the current account's headers without env vars or captured credentials."""
+    headers = {
+        **H5_HEADERS,
+        "x-brand": APP["brand"], "x-model": APP["model"],
+        "x-appidentifier": APP["identifier"], "x-appname": APP["name"],
+        "x-appversion": APP["version"], "x-syslanguagecode": APP["language"],
+        "x-languagecode": APP["language"], "x-os": "Android",
+        "x-client-timezone": APP["timezone"],
+        "x-client-utc-offset-minutes": APP["utc_offset_minutes"],
+        "x-cid": session["cid"], "x-ccid": session["cid"],
         "x-deviceid": creation["request"]["androidId"],
+        "x-appsflyerid": creation["request"]["appsFlyerId"],
+        "x-client-time-ms": "", "x-gaid": "",
+        "content-type": "application/json", "content-length": "0",
         "x-token": "@BEARER_TOKEN@", "x-userid": "@USER_ID@", "x-d": "@USER_ID@",
-    })
-    if "authorization" in headers:
-        headers["authorization"] = "@BEARER_TOKEN@"
-    cookies = [part.strip() for part in headers.get("cookie", "").split(";") if part.strip()]
-    cookies = [part for part in cookies if part.split("=", 1)[0].strip().lower() not in {"uid", "accesstoken"}]
-    headers["cookie"] = "; ".join(cookies + ["uid=@USER_ID@", "accessToken=@RAW_TOKEN@"])
-    required = {"referer"} | {name.lower() for profile in HEADER_PROFILES.values() for name in profile["order"]}
-    missing = sorted(required - headers.keys())
-    if missing:
-        raise LoginConfigurationError("Cabeçalho ausente em MOJO_LOGIN_CONFIG_JSON.headers: " + missing[0])
-    profile = startup.get("perfil")
-    if not isinstance(profile, dict):
-        raise LoginConfigurationError("Preencha inicializacao.perfil com as medições reais da instalação.")
-    supplied_risk = source.get("risk", {})
-    if not isinstance(supplied_risk, dict):
-        raise LoginConfigurationError("O campo risk precisa ser um objeto JSON.")
-    risk = {**profile, "integrityToken": supplied_risk.get("integrityToken", "")}
-    try:
-        startup, headers, risk = validate_startup_context(startup, headers, risk)
-    except (FlowError, KeyError, TypeError, ValueError) as exc:
-        message = str(exc) if isinstance(exc, FlowError) else "Formato inválido na inicialização configurada."
-        raise LoginConfigurationError(message) from None
-    referrer = startup["appreport"].get("o_referrer") or source.get("referrer") or "utm_source=google-play&utm_medium=organic"
-    if not isinstance(referrer, str):
-        raise LoginConfigurationError("O referenciador configurado precisa ser texto.")
-    return {
-        "sessao": session, "headers": headers, "risk": risk, "inicializacao": startup,
-        "referrer": referrer, "assinatura_secret": secret.strip(),
+        "cookie": "uid=@USER_ID@; accessToken=@RAW_TOKEN@",
     }
-
-
-class MemoryStore:
-    def __init__(self):
-        self.preparation = None
-
-    def write(self, filename, value):
-        if filename == "earn_preparacao.json":
-            self.preparation = value
+    return {"sessao": session, "headers": headers}
 
 
 class LoginHttpClient:
@@ -187,7 +110,7 @@ class LoginHttpClient:
         self.session = config["sessao"]
         self.base_headers = config["headers"]
         self.steps = steps
-        self.deadline = time.monotonic() + 90
+        self.deadline = time.monotonic() + LOGIN_BUDGET_SECONDS
 
     def _connect(self, host, timeout):
         return http.client.HTTPSConnection(host, timeout=timeout, context=ssl.create_default_context())
@@ -207,7 +130,7 @@ class LoginHttpClient:
             raise FlowError("O tempo total do pós-criação foi esgotado. Nenhuma chamada foi repetida.")
         body = compact(payload).encode("utf-8") if payload is not None else b""
         headers = build_headers(route, self.session, body, self.base_headers)
-        # SDK query strings can contain installation identifiers; keep them server-side.
+        # Keep per-account query values out of the visible request metadata.
         visible_endpoint = f"https://{url.hostname}{url.path}"
         step = {
             "name": key, "label": LABELS[key], "state": "pending",
@@ -219,7 +142,7 @@ class LoginHttpClient:
         connection = None
         started = time.monotonic()
         try:
-            connection = self._connect(url.hostname, min(30, remaining))
+            connection = self._connect(url.hostname, min(REQUEST_TIMEOUT_SECONDS, remaining))
             target = url.path + ("?" + url.query if url.query else "")
             connection.putrequest(route["method"], target, skip_host=True, skip_accept_encoding=True)
             for name, value in headers:
@@ -273,32 +196,18 @@ def continue_login(creation):
     try:
         session = extract_session(creation)
         result["userId"] = session["user_id"]
-        config = load_login_config(creation, session)
-        flow = LoginFlow()
-        flow.config = config
-        flow.startup = config["inicializacao"]
-        flow.session_path = "Railway environment"
-        flow.store = MemoryStore()
-        flow.client = LoginHttpClient(config, result["steps"])
-        flow.api = MojoReelsApi(flow.client)
-        flow._prepare_earn()
-        wallet = flow.api.wallet()
+        config = build_login_config(creation, session)
+        client = LoginHttpClient(config, result["steps"])
+        api = MojoReelsApi(client)
+        api.member_info(session["user_id"])
+        wallet = api.wallet()
         money(wallet["cashBalance"])
-        for step in result["steps"]:
-            if step["name"] == "referenciador" and step["state"] == "failed":
-                step["state"] = "warning"
-        result["summary"] = {
-            "userId": session["user_id"], "wallet": wallet,
-            "experiment": flow.store.preparation["experimento"],
-        }
+        result["summary"] = {"userId": session["user_id"], "wallet": wallet}
         result["state"] = "completed"
-    except LoginConfigurationError as exc:
-        result["state"] = "configuration_required"
-        result["error"] = str(exc)
     except FlowError as exc:
         result["error"] = str(exc)
         if result["steps"] and result["steps"][-1]["state"] == "completed":
             result["steps"][-1]["state"] = "failed"
     except (KeyError, TypeError, ValueError):
-        result["error"] = "O pós-criação parou porque a configuração ou uma resposta não tem o formato esperado."
+        result["error"] = "O login parou porque uma resposta da API não tem o formato esperado."
     return result

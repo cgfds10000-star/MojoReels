@@ -29,8 +29,6 @@ function loginLines(login) {
   if (login.state === 'completed') {
     const warning = login.steps.some((step) => step.state === 'warning');
     lines.push(warning ? '[login] Concluído com aviso.' : '[login] Concluído.');
-  } else if (login.state === 'configuration_required') {
-    lines.push('[login] Aguardando configuração.');
   } else {
     lines.push('[login] Interrompido.');
   }
