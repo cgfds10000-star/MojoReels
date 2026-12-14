@@ -36,6 +36,8 @@ def captured_creation(user_id=USER_ID):
 def reply(key, user_id=USER_ID):
     if key == "membro":
         return {"userId": user_id}
+    if key == "entrar_earn":
+        return {"entered": True}
     if key == "saldo":
         return {"cashBalance": 12.5, "currency": "BRL"}
     raise AssertionError("Unexpected route in automatic login: " + key)

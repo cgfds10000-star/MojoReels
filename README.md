@@ -8,13 +8,17 @@ Terminal estilo Termux para informar somente o **Android ID** e ler as respostas
 | --- | --- | --- |
 | 1 | `POST /api/v2/userapp/user/anonymouslogin` | Deriva o CID do Android ID e obtém a sessão. |
 | 2 | `GET /api/v1/userapp/user/memberinfo` | Envia o token atual e confirma que a API autenticou o mesmo usuário. |
-| 3 | `GET /api/v1/cashapp/wallet/balance` | Consulta o saldo com os cookies e cabeçalhos da sessão atual. |
+| 3 | `POST /api/v1/cashapp/userprofile/sync` | Solicita a abertura de Earn e exige `entered: true` no retorno. |
+| 4 | `GET /api/v1/userapp/user/memberinfo` | Confere novamente o usuário autenticado. |
+| 5 | `GET /api/v1/cashapp/wallet/balance` | Consulta o saldo após a confirmação de abertura de Earn. |
 
 `acessToken` é o nome observado no retorno da API; `accessToken` também é aceito. `refreshToken` não é usado como token de acesso. E-mail e senha da conta MojoReels não são solicitados.
 
 O token é aplicado em `x-token` e no cookie `accessToken`; o usuário é aplicado em `x-userid`, `x-d` e `uid`; o CID retornado é aplicado em `x-cid` e `x-ccid`. O Android ID vem do campo informado. Horários são atualizados por chamada e o AppsFlyer ID da execução acompanha o pós-login. A requisição anônima sempre começa com `x-token` vazio.
 
-Este fluxo valida a sessão já retornada pelo login anônimo. Ele não executa a preparação completa da seção Earn do script anterior, que dependia de dados reais de Firebase, SDKs e medições de dispositivo. Nenhum GAID, token Firebase ou sinal de integridade é inventado a partir do Android ID. O GAID fica vazio quando não foi fornecido pelo dispositivo.
+Este fluxo valida a sessão retornada pelo login anônimo e tenta abrir Earn antes da consulta de saldo, resolvendo a etapa ausente indicada por “Conta Earn não encontrada”. A chamada inicial de `userprofile/sync` envia JSON vazio (`{}`), sem inventar medições de root, VPN ou integridade do dispositivo. Só continua se a API confirmar `entered: true`. A aceitação desse corpo mínimo precisa ser verificada na API real; caso ela exija dados adicionais do aparelho, sua resposta completa é exibida no terminal e a consulta de saldo não é enviada. Não há repetição automática do POST.
+
+Não é executada a preparação completa de Firebase e dos demais SDKs do script anterior. Nenhum GAID, token Firebase ou sinal de integridade é inventado a partir do Android ID. O GAID fica vazio quando não foi fornecido pelo dispositivo.
 
 ## Configuração no Git
 

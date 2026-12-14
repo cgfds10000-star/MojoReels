@@ -15,7 +15,7 @@ from backend.login_protocol import (
     money, validate_session,
 )
 
-LABELS = {"membro": "Validar usuário autenticado", "saldo": "Consultar saldo"}
+LABELS = {"membro": "Validar usuário autenticado", "entrar_earn": "Abrir seção Earn", "saldo": "Consultar saldo"}
 
 
 def extract_session(creation):
@@ -199,6 +199,8 @@ def continue_login(creation):
         config = build_login_config(creation, session)
         client = LoginHttpClient(config, result["steps"])
         api = MojoReelsApi(client)
+        api.member_info(session["user_id"])
+        api.enter_earn()
         api.member_info(session["user_id"])
         wallet = api.wallet()
         money(wallet["cashBalance"])

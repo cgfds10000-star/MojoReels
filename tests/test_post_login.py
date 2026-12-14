@@ -9,6 +9,8 @@ from backend.login_protocol import ROTAS, FlowError
 from backend.post_login import LoginHttpClient, build_login_config, continue_login, extract_session
 from login_fixtures import ANDROID_ID, USER_ID, captured_creation, creation, jwt, reply
 
+EXPECTED = ["membro", "entrar_earn", "membro", "saldo"]
+
 
 class FakeConnection:
     def __init__(self, key, calls, plan, user_id):
@@ -27,6 +29,10 @@ class FakeConnection:
 
     def getresponse(self):
         result = self.plan.get(self.key)
+        if isinstance(result, list):
+            result = result.pop(0)
+        if callable(result):
+            result = result()
         if isinstance(result, Exception):
             raise result
         status, envelope = result if result is not None else (200, {"code": 200, "data": reply(self.key, self.user_id)})
@@ -66,7 +72,7 @@ class PostLoginTests(unittest.TestCase):
     def test_login_finishes_without_any_environment_or_sdk_configuration(self):
         result = self.run_flow()
         self.assertEqual(result["state"], "completed", result["error"])
-        self.assertEqual([call["key"] for call in self.calls], ["membro", "saldo"])
+        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
         self.assertEqual(result["summary"]["wallet"]["cashBalance"], 12.5)
         self.assertTrue(all(step["state"] == "completed" for step in result["steps"]))
 
@@ -103,14 +109,14 @@ class PostLoginTests(unittest.TestCase):
         result = self.run_flow()
         self.assertEqual(result["state"], "completed", result["error"])
         for call in self.calls:
-            text = json.dumps(call)
+            text = repr(call)
             self.assertNotIn("stale-token", text)
             self.assertNotIn("stale-gaid", text)
         self.assertNotIn("stale-token", json.dumps(result))
 
     def test_native_and_webview_profiles_do_not_send_body_headers_on_native_get(self):
         self.run_flow()
-        member, wallet = self.calls
+        member, opening, verification, wallet = self.calls
         native = {key.lower(): value for key, value in member["headers"]}
         self.assertEqual(native["user-agent"], APP["native_user_agent"])
         self.assertNotIn("content-type", native)
@@ -119,10 +125,16 @@ class PostLoginTests(unittest.TestCase):
         self.assertEqual(native["x-appsflyerid"], "1700000000000-123")
         self.assertEqual(member["method"], "GET")
         self.assertEqual(wallet["method"], "GET")
+        self.assertEqual(opening["method"], "POST")
+        self.assertEqual(json.loads(opening["body"]), {})
+        opening_headers = {key.lower(): value for key, value in opening["headers"]}
+        self.assertEqual(opening_headers["content-type"], "application/json")
+        self.assertEqual(opening_headers["content-length"], "2")
+        self.assertEqual(opening_headers["x-tags"], "2")
         self.assertEqual({key.lower(): value for key, value in wallet["headers"]}["host"], "h5.mojoreels.com")
 
-    def test_only_member_and_wallet_routes_are_available(self):
-        self.assertEqual(set(ROTAS), {"membro", "saldo"})
+    def test_only_member_earn_and_wallet_routes_are_available(self):
+        self.assertEqual(set(ROTAS), {"membro", "entrar_earn", "saldo"})
         value = captured_creation()
         client = LoginHttpClient(build_login_config(value, extract_session(value)), [])
         with patch.object(client, "_connect") as connect, self.assertRaises(FlowError):
@@ -167,11 +179,11 @@ class PostLoginTests(unittest.TestCase):
         self.assertEqual([call["key"] for call in self.calls], ["membro"])
         self.assertEqual(result["steps"][-1]["response"]["data"], envelope)
 
-    def test_wallet_refusal_keeps_both_received_responses(self):
+    def test_wallet_refusal_keeps_all_received_responses(self):
         envelope = {"code": 403, "message": "denied", "data": None}
         result = self.run_flow(plan={"saldo": (403, envelope)})
         self.assertEqual(result["state"], "failed")
-        self.assertEqual([call["key"] for call in self.calls], ["membro", "saldo"])
+        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
         self.assertEqual(result["steps"][-1]["upstream"]["status"], 403)
         self.assertEqual(result["steps"][-1]["response"]["data"], envelope)
 
@@ -226,7 +238,56 @@ class PostLoginTests(unittest.TestCase):
         self.assertEqual(result.json["response"]["raw"], original["response"]["raw"])
         self.assertEqual(result.json["login"]["state"], "completed")
         self.assertEqual(result.json["login"]["userId"], USER_ID)
-        self.assertEqual([call["key"] for call in calls], ["membro", "saldo"])
+        self.assertEqual([call["key"] for call in calls], EXPECTED)
+
+    def test_missing_earn_account_is_opened_before_balance_is_requested(self):
+        state = {"entered": False}
+
+        def open_earn():
+            state["entered"] = True
+            return 200, {"code": 200, "data": {"entered": True}}
+
+        def balance():
+            if not state["entered"]:
+                return 400, {"code": 400, "msg": "Conta Earn não encontrada. Abra primeiro a seção Earn."}
+            return 200, {"code": 200, "data": {"cashBalance": 0, "currency": "BRL"}}
+
+        result = self.run_flow(plan={"entrar_earn": open_earn, "saldo": balance})
+        self.assertEqual(result["state"], "completed", result["error"])
+        self.assertEqual(result["summary"]["wallet"]["cashBalance"], 0)
+        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
+
+    def test_wallet_is_not_requested_without_entered_true(self):
+        for data in ({}, {"entered": False}, {"entered": "true"}, None):
+            with self.subTest(data=data):
+                self.calls.clear()
+                result = self.run_flow(plan={"entrar_earn": (200, {"code": 200, "data": data})})
+                self.assertEqual(result["state"], "failed")
+                self.assertEqual([call["key"] for call in self.calls], ["membro", "entrar_earn"])
+                self.assertEqual(result["steps"][-1]["state"], "failed")
+                self.assertIn('entered=true', result["error"])
+
+    def test_failed_earn_post_is_not_repeated(self):
+        result = self.run_flow(plan={"entrar_earn": OSError("unknown post outcome")})
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual([call["key"] for call in self.calls], ["membro", "entrar_earn"])
+        self.assertEqual(result["steps"][-1]["upstream"]["status"], None)
+
+    def test_earn_rejection_preserves_api_validation_errors(self):
+        error = {"code": 400, "msg": "Device data required", "data": {"missingFields": ["deviceLanguage"]}}
+        result = self.run_flow(plan={"entrar_earn": (400, error)})
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual([call["key"] for call in self.calls], ["membro", "entrar_earn"])
+        self.assertEqual(result["steps"][-1]["response"]["data"], error)
+
+    def test_user_is_verified_again_after_opening_earn(self):
+        plan = {"membro": [
+            (200, {"code": 200, "data": {"userId": USER_ID}}),
+            (200, {"code": 200, "data": {"userId": "different-user"}}),
+        ]}
+        result = self.run_flow(plan=plan)
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual([call["key"] for call in self.calls], EXPECTED[:3])
 
 
 if __name__ == '__main__':

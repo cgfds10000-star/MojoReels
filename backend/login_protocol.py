@@ -82,6 +82,9 @@ HEADER_PROFILES["app"]["overrides"]["user-agent"] = APP["native_user_agent"]
 ROTAS = {'membro': {'method': 'GET',
             'url': 'https://api.mojoreels.com/api/v1/userapp/user/memberinfo',
             'header_profile': 'app'},
+ 'entrar_earn': {'method': 'POST',
+                'url': 'https://api.mojoreels.com/api/v1/cashapp/userprofile/sync',
+                'header_profile': 'app', 'headers': {'x-tags': '2'}},
  'saldo': {'method': 'GET', 'url': 'https://h5.mojoreels.com/api/v1/cashapp/wallet/balance'}}
 
 class FlowError(Exception):
@@ -207,6 +210,14 @@ class MojoReelsApi:
         if not isinstance(wallet, dict) or 'cashBalance' not in wallet:
             raise FlowError('A API não retornou cashBalance.')
         return wallet
+
+    def enter_earn(self) -> dict:
+        # No device security measurements can be derived from an Android ID.
+        # Ask the server to open Earn without asserting root/VPN/integrity values.
+        result = self.client.request('entrar_earn', {})
+        if not isinstance(result, dict) or result.get('entered') is not True:
+            raise FlowError('A API não confirmou a abertura da seção Earn (entered=true). Confira a resposta da etapa userprofile/sync.')
+        return result
 
 def money(value):
     """Converte valores monetários sem aceitar valores negativos ou não finitos."""
