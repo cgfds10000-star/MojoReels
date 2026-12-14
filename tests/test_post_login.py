@@ -4,10 +4,10 @@ import os
 import unittest
 from unittest.mock import patch
 
-from backend.login_protocol import ROTAS
+from backend.login_protocol import ROTAS, FlowError
 from backend.app import create_app
-from backend.post_login import LoginHttpClient, continue_login
-from login_fixtures import USER_ID, config, creation, jwt, reply
+from backend.post_login import LoginHttpClient, continue_login, extract_session
+from login_fixtures import USER_ID, captured_creation, config, creation, jwt, reply
 
 
 class FakeConnection:
@@ -60,7 +60,7 @@ class PostLoginTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.calls = []
 
-    def run_flow(self, configuration=None, plan=None, user_id=USER_ID):
+    def run_flow(self, configuration=None, plan=None, user_id=USER_ID, creation_response=None):
         os.environ["MOJO_LOGIN_CONFIG_JSON"] = json.dumps(config() if configuration is None else configuration)
         calls = self.calls
         plan = plan or {}
@@ -72,7 +72,55 @@ class PostLoginTests(unittest.TestCase):
             return FakeConnection(client.steps[-1]["name"], calls, plan, user_id)
 
         with patch.object(LoginHttpClient, "_connect", connect):
-            return continue_login(creation(user_id))
+            return continue_login(creation(user_id) if creation_response is None else creation_response)
+
+    def test_observed_acess_token_authenticates_without_email(self):
+        for email_present in (True, False):
+            with self.subTest(email_present=email_present):
+                value = captured_creation()
+                if not email_present:
+                    del value["response"]["data"]["data"]["email"]
+                session = extract_session(value)
+                self.assertEqual(session["access_token"], jwt())
+                self.assertEqual(session["user_id"], USER_ID)
+                self.assertEqual(session["cid"], "f" * 32)
+
+    def test_observed_response_completes_login_with_the_returned_cid(self):
+        value = captured_creation()
+        sent_cid = value["request"]["cid"]
+        server_cid = value["response"]["data"]["data"]["cid"]
+        result = self.run_flow(config(cid=server_cid), creation_response=value)
+        self.assertEqual(result["state"], "completed", result["error"])
+        self.assertEqual([call["key"] for call in self.calls], EXPECTED)
+        for call in self.calls:
+            headers = {key.lower(): value for key, value in call["headers"]}
+            for name in ("x-cid", "x-ccid"):
+                if name in headers:
+                    self.assertEqual(headers[name], server_cid)
+            if "x-token" in headers:
+                self.assertEqual(headers["x-token"], "Bearer " + jwt())
+        self.assertEqual(value["request"]["cid"], sent_cid)
+        self.assertNotEqual(sent_cid, server_cid)
+
+    def test_refresh_token_is_never_used_as_an_access_token(self):
+        value = captured_creation()
+        del value["response"]["data"]["data"]["acessToken"]
+        with self.assertRaises(FlowError):
+            extract_session(value)
+
+    def test_conflicting_access_token_aliases_are_rejected(self):
+        value = captured_creation()
+        value["response"]["data"]["data"]["accessToken"] = jwt("different-user")
+        with self.assertRaises(FlowError):
+            extract_session(value)
+
+    def test_invalid_returned_cid_is_not_replaced_by_the_request_cid(self):
+        value = captured_creation()
+        for cid in ("", "not-a-cid", 123, "f" * 34):
+            with self.subTest(cid=cid):
+                value["response"]["data"]["data"]["cid"] = cid
+                with self.assertRaises(FlowError):
+                    extract_session(value)
 
     def test_exact_login_order_and_no_claim_or_withdrawal(self):
         result = self.run_flow()
@@ -207,12 +255,13 @@ class PostLoginTests(unittest.TestCase):
             self.assertNotIn(jwt("first-current-user"), str(call))
 
     def test_http_endpoint_preserves_creation_when_followups_need_configuration(self):
-        original = creation()
+        original = captured_creation()
         with patch("backend.app.anonymous_login", return_value=original), patch.object(LoginHttpClient, "_connect") as connect:
             result = create_app().test_client().post('/api/anonymous-login', json={"androidId": original["request"]["androidId"]})
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.json["response"]["raw"], original["response"]["raw"])
         self.assertEqual(result.json["login"]["state"], "configuration_required")
+        self.assertEqual(result.json["login"]["userId"], USER_ID)
         connect.assert_not_called()
 
 

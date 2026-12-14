@@ -25,7 +25,9 @@ O endpoint anônimo pode iniciar uma sessão ou criar uma conta. Depois dele, o 
 
 O protocolo original foi extraído em `backend/login_protocol.py`; o transporte e a integração com o site estão em `backend/post_login.py`. O pós-criação não expõe comandos de resgate de boas-vindas, saques, tarefas ou navegador.
 
-O token e o usuário fixos do JSON enviado não são reutilizados. Os cabeçalhos de autenticação e os cookies `uid` / `accessToken` são reconstruídos a partir da resposta atual. Cada `memberinfo` precisa retornar o mesmo usuário antes de continuar. O status HTTP e o `code` do corpo são conferidos; uma recusa interrompe a execução e preserva as respostas já recebidas. A exceção de referenciador expirado continua como aviso, exatamente como no script.
+O token e o usuário fixos do JSON enviado não são reutilizados. O token é lido de `data.acessToken` (grafia observada na API), com suporte também a `accessToken`, e o usuário vem de `userId` / identidade do JWT. O campo `email` pode estar vazio ou ausente; ele não é solicitado nem usado para autenticar. `refreshToken` não substitui o token de acesso.
+
+Os cabeçalhos de autenticação e os cookies `uid` / `accessToken` são reconstruídos a partir da resposta atual. O CID retornado pela API é usado em `x-cid` e `x-ccid` no pós-criação; o CID enviado na primeira requisição permanece preservado nos metadados. Cada `memberinfo` precisa retornar o mesmo usuário antes de continuar. O status HTTP e o `code` do corpo são conferidos; uma recusa interrompe a execução e preserva as respostas já recebidas. A exceção de referenciador expirado continua como aviso, exatamente como no script.
 
 ## Configuração do login após a criação
 
@@ -33,7 +35,7 @@ No Railway, adicione **`MOJO_LOGIN_CONFIG_JSON`** com um objeto JSON privado con
 
 | Campo | Conteúdo |
 | --- | --- |
-| `headers` | Bloco de cabeçalhos do JSON de sessão fornecido. Token, usuário, CID, Android ID e cookies de autenticação serão substituídos pelos dados atuais. |
+| `headers` | Bloco de cabeçalhos do JSON de sessão fornecido. Token, usuário e CID vêm da resposta atual; Android ID vem do campo informado no site. Os cookies de autenticação também são reconstruídos. |
 | `assinatura_secret` | Segredo do referenciador do seu ambiente. |
 | `inicializacao` | Contexto real dos SDKs, com `identidade`, `perfil`, `firebase_app_instance`, `appreport`, `riskrule`, `adstrategys` e `fcm_token`. |
 | `risk` | Opcional: campo `integrityToken` real, quando houver; os demais sinais vêm de `inicializacao.perfil`. |

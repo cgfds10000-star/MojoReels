@@ -24,8 +24,19 @@ def creation(user_id=USER_ID):
     }
 
 
-def config():
-    cid = make_cid(ANDROID_ID)
+def captured_creation(user_id=USER_ID):
+    """Observed service shape, using fictional credentials instead of the screenshot's tokens."""
+    value = creation(user_id)
+    value["response"]["data"]["data"] = {
+        "acessToken": jwt(user_id), "refreshToken": jwt("test-refresh-token"),
+        "userId": user_id, "cid": "f" * 32, "email": "", "nickName": "Guest",
+    }
+    value["response"]["raw"] = json.dumps(value["response"]["data"])
+    return value
+
+
+def config(cid=None):
+    cid = make_cid(ANDROID_ID) if cid is None else cid
     profile = {key: False for key in RISK_BOOLS}
     profile.update(deviceLanguage="pt-BR", timezone="America/Sao_Paulo")
     headers = {name.lower(): "" for profile_ in HEADER_PROFILES.values() for name in profile_["order"]}

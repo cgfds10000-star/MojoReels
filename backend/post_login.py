@@ -60,15 +60,18 @@ def extract_session(creation):
     candidates.extend(value for key in ("user", "userInfo", "session") if isinstance(value := data.get(key), dict))
     tokens = []
     for obj in candidates:
-        for key in ("accessToken", "access_token", "token", "bearer"):
+        # anonymouslogin spells this field "acessToken" in the observed response.
+        for key in ("acessToken", "accessToken", "access_token", "token", "bearer"):
             value = obj.get(key)
             if isinstance(value, str) and value.strip():
                 value = value.strip()
                 if value.lower().startswith("bearer "):
                     value = value[7:].strip()
                 tokens.append(value)
-    if not tokens or len(set(tokens)) != 1:
-        raise FlowError("A resposta da criação não contém um token único para iniciar a sessão.")
+    if not tokens:
+        raise FlowError("A API não retornou um token de acesso em acessToken/accessToken.")
+    if len(set(tokens)) != 1:
+        raise FlowError("A resposta da API contém tokens de acesso divergentes.")
     token = tokens[0]
     if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token):
         raise FlowError("O token retornado pela criação não tem o formato JWT esperado pelo script.")
@@ -95,6 +98,15 @@ def extract_session(creation):
     if any(char in session["user_id"] for char in ("\r", "\n")):
         raise FlowError("A criação retornou um identificador de usuário inválido.")
     validate_session(session)
+    returned_cids = [obj[key] for obj in candidates for key in ("cid", "cId") if key in obj]
+    if not returned_cids:
+        returned_cids = [creation["request"].get("cid")]
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{32,33}", value.strip()) for value in returned_cids):
+        raise FlowError("A API retornou um CID inválido para continuar o login.")
+    returned_cids = {value.strip() for value in returned_cids}
+    if len(returned_cids) != 1:
+        raise FlowError("A resposta da API contém CIDs divergentes para a sessão.")
+    session["cid"] = returned_cids.pop()
     return session
 
 
@@ -124,8 +136,8 @@ def load_login_config(creation, session):
     if any("\r" in value or "\n" in value for value in headers.values()):
         raise LoginConfigurationError("Os cabeçalhos configurados não podem conter quebras de linha.")
     headers.update({
-        "x-cid": creation["request"]["cid"],
-        "x-ccid": creation["request"]["cid"],
+        "x-cid": session["cid"],
+        "x-ccid": session["cid"],
         "x-deviceid": creation["request"]["androidId"],
         "x-token": "@BEARER_TOKEN@", "x-userid": "@USER_ID@", "x-d": "@USER_ID@",
     })
