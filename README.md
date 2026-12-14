@@ -1,6 +1,8 @@
 # MojoReels Console
 
-Site React com tema escuro para informar um Android ID, executar o login anônimo e continuar com o comando `login` do script r12 fornecido. O pós-criação usa sempre o token e o usuário retornados pela execução atual. As respostas aparecem organizadas por etapa, com uma aba para o corpo original, cópia e download.
+Terminal React no estilo Termux: fundo preto, fonte monoespaçada e respostas JSON coloridas em sequência. Informe o Android ID na linha de comando inferior e pressione Enter ou Executar. O pós-criação usa sempre o token e o usuário retornados pela execução atual e continua com o comando `login` do script r12 fornecido.
+
+O terminal mostra método, endpoint, status HTTP e corpo de cada resposta. O JSON recebe indentação sem arredondar IDs ou números; respostas em texto e JSON não padrão são preservados. Copiar e Salvar exportam a saída completa em texto. Limpar apaga a saída da tela. O histórico fica somente na memória da página.
 
 ## Fluxo implementado
 
@@ -39,7 +41,7 @@ No Railway, adicione **`MOJO_LOGIN_CONFIG_JSON`** com um objeto JSON privado con
 
 **O JSON de sessão anexado não contém `inicializacao`.** O comando `login` do script exige esses dados. O contexto precisa pertencer ao mesmo CID e Android ID informados; Firebase, AppsFlyer, GAID e sinais de dispositivo não são inventados nem copiados de outra instalação. Se a configuração estiver ausente ou divergente, o site continua exibindo a resposta da criação e mostra **Login aguardando configuração**, sem afirmar que o pós-criação foi concluído.
 
-A tela continua tendo somente o campo Android ID. Os dados privados são configurados no Railway, nunca no React ou em arquivos enviados ao repositório público. O seletor **Resposta da etapa** permite consultar cada resposta recebida. O saldo só aparece após a conclusão das validações do fluxo.
+A tela continua tendo somente o campo Android ID. Os dados privados são configurados no Railway, nunca no React ou em arquivos enviados ao repositório público. Todas as respostas aparecem em sequência no terminal. O saldo só aparece após a conclusão das validações do fluxo.
 
 ## Publicar no Railway
 
@@ -90,7 +92,7 @@ npm test
 npm run build
 ```
 
-Os testes substituem a API externa por respostas controladas: verificam o protocolo de envio, a ordem completa do comando `login`, o uso do token retornado pela criação, bloqueio de troca de usuário, condições de Firebase e experimento, interrupção em erros de rede/API/ambiente, proteção de configurações privadas e exibição/cópia de cada etapa. Eles não criam contas reais nem garantem que a API externa aceitará uma requisição de determinado IP ou dispositivo.
+Os testes substituem a API externa por respostas controladas: verificam o protocolo de envio, a ordem completa do comando `login`, o uso do token retornado pela criação, bloqueio de troca de usuário, condições de Firebase e experimento, interrupção em erros de rede/API/ambiente, proteção de configurações privadas e leitura/cópia do histórico do terminal. Eles não criam contas reais nem garantem que a API externa aceitará uma requisição de determinado IP ou dispositivo.
 
 ## API do próprio site
 
