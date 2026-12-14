@@ -1,10 +1,10 @@
 # MojoReels Console
 
-Site React para informar um Android ID e executar o fluxo de login anônimo do arquivo `mojoreels_request(10).py`. A resposta aparece organizada em campos, objetos e listas, com uma aba para o corpo original, cópia e download.
+Site React com tema escuro para informar um Android ID, executar o login anônimo e continuar com o comando `login` do script r12 fornecido. O pós-criação usa sempre o token e o usuário retornados pela execução atual. As respostas aparecem organizadas por etapa, com uma aba para o corpo original, cópia e download.
 
 ## Fluxo implementado
 
-O arquivo fornecido contém **um endpoint**:
+O início do fluxo mantém o endpoint do primeiro arquivo fornecido:
 
 ```text
 POST https://api.mojoreels.com/api/v2/userapp/user/anonymouslogin
@@ -19,7 +19,27 @@ POST https://api.mojoreels.com/api/v2/userapp/user/anonymouslogin
 
 Os cabeçalhos e o corpo estão em `backend/mojo.py`. O token e o identificador de publicidade podem ser configurados no Railway. O Android ID e o GAID pessoais do arquivo fornecido **não foram incluídos no repositório público**. Para reproduzir também o valor específico do cabeçalho `x-gaid`, configure `MOJO_GAID` com o valor do seu ambiente; ele fica vazio por padrão. Os demais padrões de versão, modelo, idioma, fuso e sufixo AppsFlyer seguem o arquivo.
 
-O endpoint de login anônimo pode iniciar uma sessão ou criar uma conta. Não há chamadas extras de saldo, tarefas, saque ou cadastro além desse fluxo, pois não constam no arquivo enviado. HTTP 200 não significa necessariamente sucesso do login: consulte os campos retornados pela API.
+O endpoint anônimo pode iniciar uma sessão ou criar uma conta. Depois dele, o servidor segue a lógica do comando `login` de `mojoreels(20261213-234953).py`: configurações → validação de `memberinfo` → inicialização SDK → sincronização do perfil → validação da mesma conta → configuração do aplicativo → referenciador → configuração recebida do servidor → validação de ambiente → estado da conta → saldo. As chamadas condicionais de Firebase e confirmação de configuração são mantidas como no script.
+
+O protocolo original foi extraído em `backend/login_protocol.py`; o transporte e a integração com o site estão em `backend/post_login.py`. O pós-criação não expõe comandos de resgate de boas-vindas, saques, tarefas ou navegador.
+
+O token e o usuário fixos do JSON enviado não são reutilizados. Os cabeçalhos de autenticação e os cookies `uid` / `accessToken` são reconstruídos a partir da resposta atual. Cada `memberinfo` precisa retornar o mesmo usuário antes de continuar. O status HTTP e o `code` do corpo são conferidos; uma recusa interrompe a execução e preserva as respostas já recebidas. A exceção de referenciador expirado continua como aviso, exatamente como no script.
+
+## Configuração do login após a criação
+
+No Railway, adicione **`MOJO_LOGIN_CONFIG_JSON`** com um objeto JSON privado contendo:
+
+| Campo | Conteúdo |
+| --- | --- |
+| `headers` | Bloco de cabeçalhos do JSON de sessão fornecido. Token, usuário, CID, Android ID e cookies de autenticação serão substituídos pelos dados atuais. |
+| `assinatura_secret` | Segredo do referenciador do seu ambiente. |
+| `inicializacao` | Contexto real dos SDKs, com `identidade`, `perfil`, `firebase_app_instance`, `appreport`, `riskrule`, `adstrategys` e `fcm_token`. |
+| `risk` | Opcional: campo `integrityToken` real, quando houver; os demais sinais vêm de `inicializacao.perfil`. |
+| `referrer` | Opcional: usado quando o `appreport` não fornece `o_referrer`. |
+
+**O JSON de sessão anexado não contém `inicializacao`.** O comando `login` do script exige esses dados. O contexto precisa pertencer ao mesmo CID e Android ID informados; Firebase, AppsFlyer, GAID e sinais de dispositivo não são inventados nem copiados de outra instalação. Se a configuração estiver ausente ou divergente, o site continua exibindo a resposta da criação e mostra **Login aguardando configuração**, sem afirmar que o pós-criação foi concluído.
+
+A tela continua tendo somente o campo Android ID. Os dados privados são configurados no Railway, nunca no React ou em arquivos enviados ao repositório público. O seletor **Resposta da etapa** permite consultar cada resposta recebida. O saldo só aparece após a conclusão das validações do fluxo.
 
 ## Publicar no Railway
 
@@ -36,6 +56,7 @@ O processo lê a variável `PORT` injetada pelo Railway e escuta em `0.0.0.0`. O
 | `SITE_PASSWORD` | vazio | Senha de acesso; o navegador pede as credenciais antes de abrir o console. |
 | `MOJO_TOKEN` | vazio | Cabeçalho `x-token`; o login anônimo do script também utiliza token vazio. |
 | `MOJO_GAID` | vazio | Cabeçalho `x-gaid` do seu ambiente. |
+| `MOJO_LOGIN_CONFIG_JSON` | vazio | Configuração privada do pós-criação descrita acima; obrigatória para concluir o comando `login`. |
 | `MOJO_BRAND` | `Nubia` | Cabeçalho `x-brand`. |
 | `MOJO_MODEL` | `NX809J` | Cabeçalho `x-model`. |
 | `MOJO_APP_VERSION` | `1.0.4` | Cabeçalho `x-appversion`. |
@@ -69,7 +90,7 @@ npm test
 npm run build
 ```
 
-Os testes substituem a API externa por respostas controladas: verificam o protocolo de envio, a validação, os erros HTTP e de rede, autenticação opcional, proteção de configurações privadas, exibição de objetos/listas, IDs numéricos longos, cópia do corpo original e bloqueio de envio duplicado. Eles não criam contas reais nem garantem que a API externa aceitará uma requisição de determinado IP ou dispositivo.
+Os testes substituem a API externa por respostas controladas: verificam o protocolo de envio, a ordem completa do comando `login`, o uso do token retornado pela criação, bloqueio de troca de usuário, condições de Firebase e experimento, interrupção em erros de rede/API/ambiente, proteção de configurações privadas e exibição/cópia de cada etapa. Eles não criam contas reais nem garantem que a API externa aceitará uma requisição de determinado IP ou dispositivo.
 
 ## API do próprio site
 
@@ -80,4 +101,4 @@ Content-Type: application/json
 {"androidId":"<ANDROID_ID_REAL>"}
 ```
 
-A resposta do site contém `request` (metadados sem os cabeçalhos privados), `upstream` (status HTTP e duração) e `response` (formato, dados JSON e corpo original). Um HTTP de erro da MojoReels continua disponível em `upstream.status`; falhas de transporte do próprio site retornam 502 ou 504. Os campos organizados são lidos do corpo original com `lossless-json`, preservando todos os dígitos dos IDs e números.
+A resposta do site mantém `request`, `upstream` e `response` do login anônimo e acrescenta `login`: estado (`completed`, `failed` ou `configuration_required`), usuário atual, respostas das etapas, resumo e eventual erro. Uma falha posterior não apaga a resposta da criação. Os dados organizados são lidos do corpo original com `lossless-json`, preservando todos os dígitos dos IDs e números. O pós-criação tem orçamento de 90 s, timeout de até 30 s por chamada e nenhuma repetição automática.

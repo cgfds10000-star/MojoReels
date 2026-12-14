@@ -8,6 +8,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 
 from backend.mojo import anonymous_login, normalize_android_id
+from backend.post_login import continue_login
 
 DIST = Path(__file__).resolve().parent.parent / "dist"
 
@@ -73,7 +74,9 @@ def create_app():
             return jsonify(error=str(exc)), 400
         try:
             # Upstream HTTP errors are data: keep the exact status and body in the envelope.
-            return jsonify(anonymous_login(android_id))
+            result = anonymous_login(android_id)
+            result["login"] = continue_login(result)
+            return jsonify(result)
         except requests.Timeout:
             return jsonify(error="A API demorou demais para responder. Confira antes de executar novamente."), 504
         except requests.RequestException:

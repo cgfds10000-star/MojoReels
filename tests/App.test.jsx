@@ -98,4 +98,49 @@ describe('Device console', () => {
     await user.click(screen.getByRole('button', { name: 'Copiar resposta' }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(raw));
   });
+
+  it('shows the login status and lets the user inspect each response', async () => {
+    const data = response('{"code":200,"data":{"accessToken":"creation-token"}}');
+    data.login = {
+      state: 'completed', userId: 'new-user', error: null,
+      summary: { wallet: { cashBalance: '12.50', currency: 'BRL' } },
+      steps: [{ ...response('{"code":200,"data":{"cashBalance":12.50}}'), name: 'saldo', label: 'Consultar saldo', state: 'completed' }],
+    };
+    fetchMock.mockImplementation(async (url) => ({ ok: true, json: async () => url === '/healthz' ? { status: 'ok' } : data }));
+    render(<App />);
+    const user = await execute();
+    expect(await screen.findByText('Login concluído')).toBeTruthy();
+    expect(screen.getByText('new-user')).toBeTruthy();
+    expect(screen.getByText('Saldo retornado pela API')).toBeTruthy();
+    expect(screen.queryByText('creation-token')).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Resposta da etapa'), '0');
+    expect(screen.getByText('creation-token')).toBeTruthy();
+    await user.selectOptions(screen.getByLabelText('Resposta da etapa'), '1');
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    await user.click(screen.getByRole('button', { name: 'Copiar resposta' }));
+    expect(writeText).toHaveBeenCalledWith(data.login.steps[0].response.raw);
+  });
+
+  it('preserves the creation response when SDK configuration is missing', async () => {
+    const data = response('{"message":"created-session"}');
+    data.login = { state: 'configuration_required', userId: 'new-user', steps: [], error: 'Configure os dados reais do SDK no Railway.' };
+    fetchMock.mockImplementation(async (url) => ({ ok: true, json: async () => url === '/healthz' ? { status: 'ok' } : data }));
+    render(<App />);
+    await execute();
+    expect(await screen.findByText('Login aguardando configuração')).toBeTruthy();
+    expect(screen.getByText('created-session')).toBeTruthy();
+    expect(screen.queryByText('Login concluído')).toBeNull();
+  });
+
+  it('reports a failed step without inventing an HTTP status', async () => {
+    const step = response('', null, 'text');
+    const data = response('{"message":"created"}');
+    data.login = { state: 'failed', userId: 'new-user', error: 'Falha de conexão.', steps: [{ ...step, label: 'Validar usuário', name: 'membro', state: 'failed' }] };
+    fetchMock.mockImplementation(async (url) => ({ ok: true, json: async () => url === '/healthz' ? { status: 'ok' } : data }));
+    render(<App />);
+    await execute();
+    expect(await screen.findByText('Login interrompido')).toBeTruthy();
+    expect(screen.getByText('Sem resposta HTTP')).toBeTruthy();
+    expect(screen.getByText('(resposta vazia)')).toBeTruthy();
+  });
 });
